@@ -5,6 +5,7 @@ import Cloudflare from 'cloudflare';
 const matchUrls = [
     'https://hkg.as.ipscess.org/portal',
     "https://hkg02.as.ipscess.org/portal",
+    "https://hkg08.as.ipscess.org/portal"
 ];
 
 const parseMatchDate = (value: string): Date | null => {
