@@ -119,7 +119,7 @@ app.get("/matches/fetch-all", async (c) => {
 		await fetchAllMatch(c.env.BROWSER, c.env.DB);
 		return c.json({ message: "All matches fetched successfully" });
 	} catch (error) {
-		console.error("Failed to fetch all matches", { error });
+		console.error("Failed to fetch all matches", { error: error instanceof Error ? error.message : String(error) });
 		return c.json({ error: "Failed to fetch all matches" }, 500);
 	}
 });
