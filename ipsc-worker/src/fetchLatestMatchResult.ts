@@ -1,6 +1,56 @@
 import puppeteer from '@cloudflare/puppeteer';
 import * as cheerio from 'cheerio';
 
+export const parseMatchVerification = (html: string, shooterId: number) => {
+    const $ = cheerio.load(html);
+    const currentName = $('.tv-detail-name').first().text().trim();
+    const current = $('.tv-detail-name').length > 0;
+    const legacyName = $('body > div > form > div.row.mt-6.p-2 > div.col-4').first().text().trim();
+    const name = current
+        ? currentName.replace(/^#\d+\s*[·-]\s*/, '').trim()
+        : legacyName.replace(/^\d+\s+/, '').trim();
+    if (!name || (current && Number(/^#(\d+)/.exec(currentName)?.[1]) !== shooterId)) {
+        throw new Error(`Invalid verification page for shooter ${shooterId}`);
+    }
+    if (current && ($('.tv-table').length !== 1 || $('.tv-table thead th').last().text().trim() !== 'Time')) {
+        throw new Error(`Invalid score table for shooter ${shooterId}`);
+    }
+
+    const info = $('body > div > form > div.row.mt-6.p-2 > .text-right').first().text();
+    const metadata = new Map<string, string>();
+    $('.tv-detail-meta span').each((_, element) => {
+        const label = $(element).find('b').first().text().trim();
+        metadata.set(label, $(element).text().slice(label.length).trim());
+    });
+    const rows = (current ? $('.tv-table tbody tr') : $('body > div > form > table tr').slice(1))
+        .toArray().map((row) => {
+            const cells = $(row).find('td');
+            if (current && (cells.length !== 10 || !/\d+/.test($(cells[0]).text()))) {
+                throw new Error(`Invalid score row for shooter ${shooterId}`);
+            }
+            return {
+                stage: Number(/\d+/.exec($(cells[0]).text())?.[0]),
+                factor: $(cells[1]).text().trim(),
+                pts: $(cells[2]).text().trim(),
+                a: $(cells[3]).text().trim(),
+                c: $(cells[4]).text().trim(),
+                d: $(cells[5]).text().trim(),
+                mi: $(cells[6]).text().trim(),
+                ns: $(cells[7]).text().trim(),
+                pe: $(cells[8]).text().trim(),
+                time: $(cells[current ? 9 : 10]).text().trim(),
+            };
+        }).filter((row): row is ResultRow => Number.isInteger(row.stage));
+
+    return {
+        name,
+        div: current ? metadata.get('Division:') || null : /DIV:\s+(.*)CLASSE/.exec(info)?.[1].trim() || null,
+        className: current ? metadata.get('Class:') || null : /CLASSE:\s+(.*)FATOR/.exec(info)?.[1].trim() || null,
+        cat: current ? metadata.get('Category:') || null : /CAT:\s+(.*)/.exec(info)?.[1].trim() || null,
+        rows,
+    };
+};
+
 export const fetchMatchResult = async (matchId: number, matchUrl: string, BROWSER: BrowserRun, DB: D1Database): Promise<any> => {
 
     if (!Number.isInteger(matchId) || matchId <= 0) {
@@ -90,39 +140,7 @@ export const fetchMatchResult = async (matchId: number, matchUrl: string, BROWSE
                 retryCount = 0;
             }
 
-            const $ = cheerio.load(html);
-
-            const rawName = $($("body > div > form > div.row.mt-6.p-2 > div.col-4").get(0)).text().trim();
-            const name = rawName.replace(/^\d+\s+/, "").trim();
-            console.log({rawName, name});
-            if (!name) {
-                console.warn(`Shooter ${shooterId} has no name`);
-                continue;
-            }
-
-            const info = $($("body > div > form > div.row.mt-6.p-2 > .text-right").get(0)).text();
-            const tableRowNodeList = $("body > div > form > table tr").toArray();
-            const rows = tableRowNodeList
-                .map((row) => {
-                    const td = $(row).find("td");
-                    return {
-                        stage: Number(/\d+/.exec($(td[0]).html() || "")?.[0]),
-                        factor: $(td[1]).text().trim(),
-                        pts: $(td[2]).text().trim(),
-                        a: $(td[3]).text().trim(),
-                        c: $(td[4]).text().trim(),
-                        d: $(td[5]).text().trim(),
-                        mi: $(td[6]).text().trim(),
-                        ns: $(td[7]).text().trim(),
-                        pe: $(td[8]).text().trim(),
-                        time: $(td[10]).text().trim(),
-                    };
-                })
-                .slice(1)
-                .filter((row): row is ResultRow => Number.isInteger(row.stage));
-            const div = /DIV:\s+(.*)CLASSE/.exec(info)?.[1].trim() || null;
-            const className = /CLASSE:\s+(.*)FATOR/.exec(info)?.[1].trim() || null;
-            const cat = /CAT:\s+(.*)/.exec(info)?.[1].trim() || null;
+            const { name, div, className, cat, rows } = parseMatchVerification(html, shooterId);
 
             const existingRows = await DB.prepare(`
                 SELECT stage, factor, pts, a, c, d, mi, ns, pe, time

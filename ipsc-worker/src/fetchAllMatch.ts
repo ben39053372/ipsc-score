@@ -26,6 +26,59 @@ const parseMatchDate = (value: string): Date | null => {
         : null;
 };
 
+export const parseMatches = (html: string, url: string) => {
+    const $ = cheerio.load(html);
+    if (url.startsWith('https://portal.ipscess.org/')) {
+        return $('a.match-card').toArray().map((el) => {
+            const $el = $(el);
+            const href = $el.attr('href') ?? '';
+            const metadata = $el.find('.match-card__meta').text().replace(/\s+/g, ' ').trim();
+            const date = metadata.match(/\d{4}-\d{2}-\d{2}(?:\s*[–-]\s*\d{4}-\d{2}-\d{2})?/)?.[0] ?? '';
+            const rawMatchId = href.match(/\/match\/([^/?#]+)/)?.[1] ?? '';
+            return {
+                href: href ? new URL(href, url).href : '',
+                matchId: rawMatchId,
+                name: $el.find('.match-card__title').text().trim(),
+                date,
+                club: metadata.replace(date, '').trim(),
+                level: $el.find('.badge').last().text().trim(),
+            };
+        }).filter((match) => match.href && match.matchId);
+    }
+
+    const cards = $('a.tv-link-card[href]').toArray().filter((el) => {
+        const href = $(el).attr('href');
+        return href && new URL(href, url).searchParams.has('match');
+    });
+    if (cards.length) {
+        return cards.map((el) => {
+            const $el = $(el);
+            const href = new URL($el.attr('href')!, url);
+            const matchId = href.searchParams.get('match') ?? '';
+            const name = $el.find('.tv-link-title').text().trim();
+            const parts = $el.find('.tv-link-desc').text().split('·').map((part) => part.trim());
+            const [club, date, level] = parts;
+            if (!/^\d+$/.test(matchId) || !name || parts.length !== 3 || !parseMatchDate(date)) {
+                throw new Error(`Invalid match card at ${href.href}`);
+            }
+            return { href: href.href, matchId: Number(matchId), name, date, club, level };
+        });
+    }
+
+    return $('body > div > main a.list-group-item.list-group-item-action').toArray().map((el) => {
+        const $el = $(el);
+        const href = $el.attr('href') ?? '';
+        return {
+            href: href ? new URL(href, url).href : '',
+            matchId: Number(href.match(/match=(\d+)/)?.[1] ?? 0),
+            name: $el.find('h5.mb-1').text().trim(),
+            date: $el.find('div small').first().text().trim(),
+            club: $el.find('p.mb-1').text().trim(),
+            level: $el.find('small').last().text().trim(),
+        };
+    });
+};
+
 export const fetchAllMatch = async (BROWSER: BrowserRun, DB: D1Database): Promise<boolean> => {
     const browser = await puppeteer.launch(BROWSER);
     const page = await browser.newPage();
@@ -34,40 +87,18 @@ export const fetchAllMatch = async (BROWSER: BrowserRun, DB: D1Database): Promis
     try {
         for (const url of matchUrls) {
             await page.goto(url, { waitUntil: 'domcontentloaded' });
-            const $ = cheerio.load(await page.content());
-            if (url.startsWith('https://portal.ipscess.org/')) {
-                matches.push(...$('a.match-card').toArray().map((el) => {
-                    const $el = $(el);
-                    const href = $el.attr('href') ?? '';
-                    const metadata = $el.find('.match-card__meta').text().replace(/\s+/g, ' ').trim();
-                    const date = metadata.match(/\d{4}-\d{2}-\d{2}(?:\s*[–-]\s*\d{4}-\d{2}-\d{2})?/)?.[0] ?? '';
-                    const rawMatchId = href.match(/\/match\/([^/?#]+)/)?.[1] ?? '';
-                    return {
-                        href: href ? new URL(href, url).href : '',
-                        matchId: rawMatchId,
-                        name: $el.find('.match-card__title').text().trim(),
-                        date,
-                        club: metadata.replace(date, '').trim(),
-                        level: $el.find('.badge').last().text().trim(),
-                    };
-                }).filter((match) => match.href && match.matchId));
-                continue;
+            const pageMatches = parseMatches(await page.content(), url);
+            if (pageMatches.length === 0) {
+                console.warn(`No matches found at ${url}`);
             }
-            matches.push(...$('body > div > main a.list-group-item.list-group-item-action').toArray().map((el) => {
-                const $el = $(el);
-                const href = $el.attr('href') ?? '';
-                return {
-                    href: href ? new URL(href, url).href : '',
-                    matchId: Number(href.match(/match=(\d+)/)?.[1] ?? 0),
-                    name: $el.find('h5.mb-1').text().trim(),
-                    date: $el.find('div small').first().text().trim(),
-                    club: $el.find('p.mb-1').text().trim(),
-                    level: $el.find('small').last().text().trim(),
-                };
-            }));
+            matches.push(...pageMatches);
         }
     } finally {
         await browser.close();
+    }
+
+    if (matches.length === 0) {
+        throw new Error('No matches found on any match portal');
     }
 
     await DB.prepare(`
